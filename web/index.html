@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#d5e9f9">
+  <title>Xyle</title>
+  <style>
+    :root { color-scheme: light; font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; }
+    * { box-sizing: border-box; }
+    html,body { width:100%; height:100%; margin:0; overflow:hidden; background:#cfdef0; -webkit-tap-highlight-color:transparent; }
+    #orbCanvas { display:block; position:fixed; inset:0; width:100%; height:100%; touch-action:manipulation; }
+    .overlay { position:fixed; inset:0; display:flex; flex-direction:column; pointer-events:none; color:#28446d; }
+    .topbar { display:flex; align-items:center; justify-content:space-between; padding: max(22px, env(safe-area-inset-top)) 32px 0; }
+    .identity { display:flex; gap:10px; align-items:center; font-size:12px; letter-spacing:.17em; font-weight:650; }
+    .sigil { width:25px;height:25px;border-radius:50%; display:grid;place-items:center; background:#ffffff65; border:1px solid #ffffffc0; box-shadow:0 2px 15px #5086ba15; }
+    .online { font-size:11px; font-weight:600; letter-spacing:.075em; display:flex; gap:9px; align-items:center; padding:10px 14px; background:#ffffff60; border:1px solid #ffffffa0; border-radius:30px; backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); text-transform:uppercase; }
+    .dot { display:block; border-radius:50%; width:7px; height:7px; background:#9aaac0; box-shadow:0 0 0 4px #9aaac022; transition:background .2s; }
+    .online[data-status="live"] .dot { background:#36bdac; box-shadow:0 0 0 4px #36bdac22; }
+    .online[data-status="error"] .dot { background:#d4574e; box-shadow:0 0 0 4px #d4574e22; }
+    .center-copy { position:absolute; top:calc(50% + min(32vh, 270px)); left:0; right:0; text-align:center; transform:translateY(3%); padding:0 24px; text-shadow:0 2px 16px #e2f6ff; }
+    h1 { font-size:clamp(18px,2vw,26px); font-weight:520; letter-spacing:-.025em; margin:0 0 7px; }
+    .subtitle { font-size:14px; line-height:1.45; color:#517497; margin:0 auto; max-width:560px; min-height:2.9em;
+      display:-webkit-box; -webkit-line-clamp:4; -webkit-box-orient:vertical; overflow:hidden; }
+    .bottom { margin-top:auto; padding:0 20px max(30px,env(safe-area-inset-bottom)); display:flex; justify-content:center; align-items:center; }
+    .controls { pointer-events:auto; display:flex; align-items:center; gap:10px; padding:9px; border:1px solid #ffffffb5; background:#ffffff93; box-shadow:0 8px 35px #426a9c21; border-radius:999px; backdrop-filter:blur(20px); -webkit-backdrop-filter:blur(20px); }
+    button { cursor:pointer; border:none; border-radius:999px; font:inherit; font-size:12px; font-weight:650; padding:12px 17px; background:transparent; color:#48638a; transition:.18s ease; min-height:40px; }
+    button:hover { background:#e7f3ff; } button:focus-visible {outline:2px solid #2f74df;outline-offset:2px;}
+    button.primary { background:#294c86; color:white; box-shadow: 0 3px 12px #37559225; }
+    button.primary:hover { background:#37649f; }
+    button[hidden] { display:none; }
+    .tiny-meter { display:flex;align-items:center; gap:3px; margin:0 12px; height:26px; }
+    .tiny-meter i { display:block; width:3px; height:6px; border-radius:4px; background:#819fc3; transform-origin:center; }
+    .info { position:absolute; left:22px; bottom:23px; font-size:10px; letter-spacing:.02em; opacity:.55; }
+    @media(max-width:600px){ .topbar {padding-left:20px;padding-right:20px} .online {padding:9px 11px;} .controls { gap:2px } button {padding:12px 13px} .tiny-meter{margin:0 6px} .info{display:none;} .center-copy {top:calc(50% + min(28vh, 210px));}}
+    @media(prefers-reduced-motion:reduce){button{transition:none;}}
+  </style>
+</head>
+<body>
+  <canvas id="orbCanvas" role="img" aria-label="Animated voice orb that reacts to the conversation"></canvas>
+  <div class="overlay">
+    <header class="topbar">
+      <div class="identity"><span class="sigil" aria-hidden="true">✧</span><span>XYLE</span></div>
+      <div class="online" id="status" data-status="off"><span class="dot"></span><span id="statusText">Ready</span></div>
+    </header>
+    <div class="center-copy" aria-live="polite"><h1 id="stateTitle">Ready when you are</h1><p class="subtitle" id="stateSubtitle">Tap Start and allow the microphone</p></div>
+    <div class="bottom"><div class="controls">
+      <button id="startBtn" class="primary">Start</button>
+      <button id="muteBtn" hidden>Mute</button>
+      <button id="stopBtn" hidden title="Stop Xyle mid-sentence (or tap the orb)">Stop</button>
+      <div class="tiny-meter" id="meter" aria-label="Audio level"></div>
+    </div></div>
+    <div class="info">Runs on your own PC · Whisper · local LLM · voice clone</div>
+  </div>
+<script>
+// Page errors show up in the server window, since there's no console to look at on a phone
+(() => {
+  const report = window.xyleReport = text => navigator.sendBeacon('log', String(text).slice(0, 2000));
+  addEventListener('error', e => report(`${e.message} (line ${e.lineno})`));
+  addEventListener('unhandledrejection', e => report(e.reason?.stack || e.reason));
+})();
+
+/*
+  The orb: WebGL + Web Audio. Original open implementation, not OpenAI's source code.
+    VoiceOrb.setState('speaking');      // idle | listening | thinking | speaking
+    VoiceOrb.useAnalyser(analyserNode); // what drives its level; null for none
+*/
+(() => {
+  const canvas = document.getElementById('orbCanvas');
+  const gl = canvas.getContext('webgl2', { alpha:false, antialias:false, powerPreference:'high-performance' });
+  const meter=document.getElementById('meter');
+  const bars=Array.from({length:7},()=>{const el=document.createElement('i');meter.appendChild(el);return el;});
+  let state='idle', level=0, analyser=null, data=null, lastTime=performance.now(), elapsed=0;
+  function setState(s){ state=s; }
+  function useAnalyser(node){ if(node===analyser)return; analyser=node; data=node?new Uint8Array(node.fftSize):null; }
+  window.VoiceOrb={setState,useAnalyser,getState:()=>state};
+  if (!gl) {
+    document.body.style.background='radial-gradient(circle at 50% 46%,#a1d6ff,#dcf0ff 64%,#a1c6e9)';
+    return;
+  }
+  const vert=`#version 300 es
+    in vec2 aPosition;
+    void main() { gl_Position=vec4(aPosition,0.0,1.0); }
+  `;
+  const frag=`#version 300 es
+    precision highp float;
+    out vec4 color;
+    uniform vec2 res;
+    uniform float tm;
+    uniform float level;
+    uniform float state;
+    #define PI 3.14159265359
+
+    float hash(vec2 p) { p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y); }
+    float noise(vec2 p) {
+      vec2 i=floor(p), f=fract(p);f=f*f*(3.-2.*f);
+      return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);
+    }
+    float fbm(vec2 p) {
+      float v=0.,a=.5;
+      for(int j=0;j<5;j++){v+=a*noise(p);p=p*2.04+vec2(9.1,4.3);a*=.5;}
+      return v;
+    }
+    vec3 screen(vec3 a,vec3 b){return 1.-(1.-a)*(1.-b);}
+    void main(){
+      vec2 uv=gl_FragCoord.xy/res;
+      float aspect=res.x/res.y;
+      vec2 screenPos=(uv-.5)*vec2(aspect,1.);
+      vec3 bg=mix(vec3(.79,.88,.973),vec3(.902,.950,.996),smoothstep(0.,1.,uv.y));
+      float drift=tm*.005;
+      vec2 clouds=vec2(uv.x*2.2+drift, uv.y*3.0);
+      float c1=fbm(clouds+vec2(0.0,1.6));
+      float c2=fbm(clouds*1.75+vec2(3.1,-.2));
+      float mist=smoothstep(.36,.69,c1*.82+c2*.18);
+      bg=mix(bg,vec3(.978,.993,1.), mist*.62);
+      bg=mix(bg,vec3(.68,.83,.957),.22*(1.-smoothstep(.1,.95,uv.y)));
+      bg*=1.-.10*pow(length(screenPos*vec2(.72,1.)),1.4);
+
+      float amp=clamp(level,0.,1.);
+      vec2 p=screenPos;
+      p.y-=.032+sin(tm*.55)*.007;
+      p.x-=sin(tm*.37)*.007;
+      float r=length(p);
+      // theta jumps from pi to -pi on the line left of center, so anything built from it must
+      // repeat a whole number of times around the circle, or that line shows up as a seam
+      float theta=atan(p.y,p.x);
+      vec2 dir=p/max(r,1e-4);
+      float moving=tm*(state==3. ? 0.58 : 0.25);
+      float borderFbm=fbm(dir*1.1+vec2(tm*.25,-tm*.17));
+      float boundary=.258+amp*.020 + .006*sin(theta*5.0+moving*1.2) + .006*(borderFbm-.5);
+      float edge=1.-smoothstep(boundary-.018,boundary+.027,r);
+      float halo=exp(-max(0.,r-boundary)*17.)*(.22+amp*.23);
+      halo*=smoothstep(.48,.10,r);
+      bg=screen(bg,vec3(.26,.48,.9)*halo*.42);
+      vec2 q=p/.258;
+      float sphereZ=sqrt(max(.0001,1.-min(1.,dot(q,q))));
+      vec2 warp=vec2(
+        fbm(q*2.9+vec2(moving*.30,.1)),
+        fbm(q*3.0+vec2(5.,-moving*.23))
+      );
+      vec2 flow=q*3.2+(warp-.5)*3.4;
+      // ...and fade out toward the center, where every angle meets in one point and would pinch
+      float swirl=smoothstep(0.,.55,length(q));
+      flow+=vec2(.18*cos(theta*2.+moving),.18*sin(theta*2.-moving))*swirl;
+      float n=fbm(flow+vec2(moving*.34,-moving*.17));
+      float n2=fbm(flow*1.55+vec2(5.9,1.3-moving*.3));
+      float filaments=sin(theta*3. + r*21. + n*5.7 - moving*.5);
+      float band=clamp(.49*n + .27*n2 + .14*filaments*swirl + .10,0.,1.);
+      vec3 azure=vec3(.14,.39,.80);
+      vec3 lilac=vec3(.36,.53,.92);
+      vec3 ice=vec3(.79,.92,1.0);
+      vec3 white=vec3(.99,.998,1.);
+      vec3 orb=mix(azure,lilac,smoothstep(.23,.63,band));
+      orb=mix(orb,ice,smoothstep(.40,.73,n+.14*sin(theta*2.+moving)*swirl)*.87);
+      orb=mix(orb,white,smoothstep(.57,.79,n2*.65+n*.35)*.65);
+      float centerLight=exp(-dot(q+vec2(.20,-.10),q+vec2(.20,-.10))*2.6);
+      orb=screen(orb,vec3(.35,.39,.44)*centerLight);
+      float glint=pow(max(0.,dot(normalize(vec3(q,sphereZ)),normalize(vec3(-.48,.50,1.6)))),12.);
+      orb=screen(orb,vec3(.38,.52,.59)*glint);
+      float rim=pow(1.-sphereZ,2.6);
+      orb=mix(orb,vec3(.59,.73,.94),rim*.35);
+      orb=mix(orb,vec3(.94,.985,1.),amp*.16);
+      bg=mix(bg,orb,edge*.99);
+      float bloom=exp(-abs(r-boundary)*36.)*.11*(.7+amp);
+      bg=screen(bg,vec3(.41,.66,1.)*bloom);
+      float grain=(hash(gl_FragCoord.xy+fract(tm)*987.)-.5)/255.;
+      bg+=grain*.7;
+      color=vec4(clamp(bg,0.,1.),1.);
+    }
+  `;
+  function shader(type, source) {
+    const s=gl.createShader(type); gl.shaderSource(s,source);gl.compileShader(s);
+    if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(s));return s;
+  }
+  const program=gl.createProgram();
+  gl.attachShader(program,shader(gl.VERTEX_SHADER,vert));gl.attachShader(program,shader(gl.FRAGMENT_SHADER,frag));
+  gl.linkProgram(program);
+  if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(program));
+  gl.useProgram(program);
+  const verts=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,verts);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,-1,1,1,-1,1,1]),gl.STATIC_DRAW);
+  const attr=gl.getAttribLocation(program,'aPosition'); gl.enableVertexAttribArray(attr);gl.vertexAttribPointer(attr,2,gl.FLOAT,false,0,0);
+  const uni={res:gl.getUniformLocation(program,'res'),tm:gl.getUniformLocation(program,'tm'),level:gl.getUniformLocation(program,'level'),state:gl.getUniformLocation(program,'state')};
+  function resize(){const dpr=Math.min(window.devicePixelRatio||1,1.5);const w=Math.round(innerWidth*dpr),h=Math.round(innerHeight*dpr);if(canvas.width!==w||canvas.height!==h){canvas.width=w;canvas.height=h;gl.viewport(0,0,w,h);}}
+  function loop(now){
+    const dt=Math.min(.1,(now-lastTime)/1000); lastTime=now;elapsed+=dt;
+    resize();let target=0;
+    if(analyser&&data){
+      analyser.getByteTimeDomainData(data); let sq=0;
+      for(let i=0;i<data.length;i++){let v=(data[i]-128)/128;sq+=v*v;}
+      target=Math.max(0,Math.min(1,Math.sqrt(sq/data.length)*5.2));
+    }else if(state==='thinking'){target=.04+.05*Math.sin(now*.0012)**2;}
+    level+=(target-level)*(1-Math.exp(-dt*(target>level?10:5)));
+    gl.uniform2f(uni.res,canvas.width,canvas.height);
+    gl.uniform1f(uni.tm,elapsed);gl.uniform1f(uni.level,level);gl.uniform1f(uni.state,['idle','listening','thinking','speaking'].indexOf(state));
+    gl.drawArrays(gl.TRIANGLES,0,6);
+    bars.forEach((bar,i)=>{const w=Math.sin(now*.002+i*1.6)*.18+Math.cos(i*1.9+now*.0015)*.15;bar.style.height=`${6+(level*.95+Math.max(0,w)*level)*19}px`;});
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+
+/*
+  The conversation. Mic audio goes up the WebSocket as 16 kHz Int16 blocks (mic.js); the server
+  answers with JSON events and Xyle's voice as 24 kHz Int16 chunks, played back to back.
+*/
+(() => {
+  const $ = id => document.getElementById(id);
+  const key = new URLSearchParams(location.search).get('key') || '';
+  const TITLES = { idle: 'Ready when you are', listening: 'Listening', thinking: 'Thinking', speaking: 'Speaking' };
+  const CUSHION = 0.08;  // seconds of slack before a reply starts, for network jitter
+
+  let ctx = null, ws = null, mic = null, micNode = null, micAnalyser = null, playGain = null, playAnalyser = null;
+  let running = false, muted = false, replyDone = true, dropAudio = false;
+  let nextTime = 0, sources = new Set(), reply = '', wakeLock = null, retry = null;
+  let sent = 0, loudest = 0, heard = false, checkTimer = null, levelTimer = null;  // for the mic check
+
+  function show(state, subtitle) {
+    VoiceOrb.setState(state);
+    $('stateTitle').textContent = state === 'listening' && muted ? 'Muted' : TITLES[state];
+    if (subtitle !== undefined) $('stateSubtitle').textContent = subtitle;
+    VoiceOrb.useAnalyser(state === 'speaking' ? playAnalyser : state === 'listening' && !muted ? micAnalyser : null);
+    $('stopBtn').hidden = !(state === 'speaking' || state === 'thinking');
+  }
+
+  function status(kind, text) {
+    $('status').dataset.status = kind;
+    $('statusText').textContent = text;
+  }
+
+  // ---- playback ----
+  function play(buffer) {
+    if (dropAudio || !ctx) return;
+    const pcm = new Int16Array(buffer);
+    const audio = ctx.createBuffer(1, pcm.length, 24000);
+    const ch = audio.getChannelData(0);
+    for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+    const src = ctx.createBufferSource();
+    src.buffer = audio;
+    src.connect(playGain);
+    if (nextTime < ctx.currentTime + 0.02) nextTime = ctx.currentTime + CUSHION;
+    src.start(nextTime);
+    nextTime += audio.duration;
+    sources.add(src);
+    src.onended = () => { sources.delete(src); settle(); };
+    if (VoiceOrb.getState() !== 'speaking') show('speaking');
+  }
+
+  function silence() {
+    for (const s of sources) { s.onended = null; try { s.stop(); } catch {} }
+    sources.clear();
+    nextTime = 0;
+  }
+
+  // Back to listening once the reply is finished and has all played
+  function settle() {
+    if (running && replyDone && sources.size === 0 && VoiceOrb.getState() !== 'listening') show('listening');
+  }
+
+  function stopReply() {
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    ws.send(JSON.stringify({ type: 'stop' }));
+    dropAudio = true;
+    silence();
+  }
+
+  // ---- is the mic actually getting through? ----
+  // If Xyle hasn't heard anything a few seconds in, report the mic's state to the server window
+  // and tell the person the likely reason on screen.
+  const MIC_SILENT = 'No sound is coming from your mic. If you’re in a call (Discord, FaceTime…), leave it: '
+                   + 'your phone only lets one app use the mic at a time. Then tap End and Start.';
+  function micLevel() {
+    if (!micAnalyser) return;
+    const data = new Uint8Array(micAnalyser.fftSize);
+    micAnalyser.getByteTimeDomainData(data);
+    let sq = 0;
+    for (const v of data) sq += ((v - 128) / 128) ** 2;
+    loudest = Math.max(loudest, Math.sqrt(sq / data.length));
+  }
+
+  function micCheck(seconds) {
+    if (!running || heard) return;
+    const track = mic?.getAudioTracks()[0];
+    xyleReport(`Mic check at ${seconds} s, nothing heard yet: ${sent} blocks sent, loudest level ${loudest.toFixed(4)}, `
+      + `audio ${ctx?.state} at ${ctx?.sampleRate} Hz, mic ${track?.readyState}${track?.muted ? ' (muted by the phone)' : ''}`
+      + `${muted ? ', muted on the page' : ''} | ${navigator.userAgent}`);
+    if (VoiceOrb.getState() === 'listening' && !muted) {
+      if (track?.muted || loudest < 0.002) $('stateSubtitle').textContent = MIC_SILENT;
+      else if (sent === 0) { ctx?.resume(); $('stateSubtitle').textContent = 'Your mic works, but its audio isn’t being sent. Tap End, then Start again.'; }
+      else $('stateSubtitle').textContent = 'Your mic is coming through. Try speaking up, a little closer to the phone.';
+    }
+    if (seconds < 20) checkTimer = setTimeout(() => micCheck(20), 14000);
+  }
+
+  // ---- server ----
+  function connect() {
+    clearTimeout(retry);
+    status('off', 'Connecting');
+    const url = `${location.protocol === 'https:' ? 'wss:' : 'ws:'}//${location.host}/ws?key=${encodeURIComponent(key)}`;
+    ws = new WebSocket(url);
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = e => {
+      if (e.data instanceof ArrayBuffer) return play(e.data);
+      const msg = JSON.parse(e.data);
+      if (msg.type === 'ready') {
+        status('live', 'Live'); show('listening', 'Go ahead, just talk');
+        clearTimeout(checkTimer); checkTimer = setTimeout(() => micCheck(6), 6000);
+      }
+      else if (msg.type === 'you') { heard = true; dropAudio = false; replyDone = false; reply = ''; show('thinking', `“${msg.text}”`); }
+      else if (msg.type === 'text') { reply += msg.text; $('stateSubtitle').textContent = reply.trim(); }
+      else if (msg.type === 'stop') { dropAudio = true; silence(); }
+      else if (msg.type === 'done') { replyDone = true; settle(); }
+      else if (msg.type === 'replaced') {
+        stop('Someone else started talking to Xyle, so this page was disconnected. It can only have one conversation at a time.', true);
+      }
+    };
+    ws.onclose = e => {
+      if (e.code === 4401) return stop('This link is missing its key. Use the one from the Xyle window.', true);
+      if (!running) return;
+      status('error', 'Reconnecting');
+      silence();
+      replyDone = true;
+      retry = setTimeout(connect, 1500);
+    };
+  }
+
+  // ---- start / stop ----
+  async function start() {
+    running = true;
+    $('startBtn').disabled = true;
+    ctx = new (window.AudioContext || window.webkitAudioContext)({ latencyHint: 'interactive' });
+    const resumed = ctx.resume();  // inside the tap, or iOS keeps it suspended
+    try {
+      if (navigator.audioSession) navigator.audioSession.type = 'play-and-record';  // iOS: play through the speaker
+      mic = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      await resumed;
+      await ctx.audioWorklet.addModule('mic.js');
+    } catch (err) {
+      xyleReport(`Start failed: ${err.name}: ${err.message} | ${navigator.userAgent}`);
+      return stop(!navigator.mediaDevices?.getUserMedia
+        ? "This browser can't use the microphone. If you opened the link inside an app (Discord, Messenger, Instagram…), open it in Safari or Chrome instead."
+        : err.name === 'NotAllowedError' ? 'Microphone access was blocked. Allow it and try again.'
+        : `Couldn't start audio: ${err.message}`, true);
+    }
+    const source = ctx.createMediaStreamSource(mic);
+    micAnalyser = ctx.createAnalyser(); micAnalyser.fftSize = 1024; micAnalyser.smoothingTimeConstant = .65;
+    source.connect(micAnalyser);
+    micNode = new AudioWorkletNode(ctx, 'mic');
+    micNode.port.onmessage = e => { if (!muted && ws && ws.readyState === WebSocket.OPEN) { ws.send(e.data); sent++; } };
+    sent = 0; loudest = 0; heard = false;
+    levelTimer = setInterval(micLevel, 250);
+    mic.getAudioTracks()[0].onmute = () => { if (running) $('stateSubtitle').textContent = MIC_SILENT; };
+    const sink = ctx.createGain(); sink.gain.value = 0;  // keeps the worklet running without playing the mic
+    source.connect(micNode); micNode.connect(sink); sink.connect(ctx.destination);
+    playGain = ctx.createGain();
+    playAnalyser = ctx.createAnalyser(); playAnalyser.fftSize = 1024; playAnalyser.smoothingTimeConstant = .65;
+    playGain.connect(playAnalyser); playAnalyser.connect(ctx.destination);
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    $('startBtn').textContent = 'End';
+    $('startBtn').disabled = false;
+    $('startBtn').classList.remove('primary');
+    $('muteBtn').hidden = false;
+    connect();
+  }
+
+  function stop(message, isError) {
+    running = false;
+    clearTimeout(retry); clearTimeout(checkTimer); clearInterval(levelTimer);
+    if (ws) { ws.onclose = null; ws.close(); ws = null; }
+    silence();
+    mic?.getTracks().forEach(t => t.stop()); mic = null;
+    ctx?.close(); ctx = null;
+    wakeLock?.release?.(); wakeLock = null;
+    muted = false; replyDone = true;
+    $('muteBtn').textContent = 'Mute'; $('muteBtn').hidden = true;
+    $('startBtn').textContent = 'Start'; $('startBtn').disabled = false; $('startBtn').classList.add('primary');
+    status(isError ? 'error' : 'off', isError ? 'Error' : 'Ready');
+    show('idle', message || 'Tap Start to talk again');
+  }
+
+  $('startBtn').addEventListener('click', () => running ? stop() : start());
+  $('stopBtn').addEventListener('click', stopReply);
+  $('orbCanvas').addEventListener('click', () => { if (running && VoiceOrb.getState() !== 'listening') stopReply(); });
+  $('muteBtn').addEventListener('click', () => {
+    muted = !muted;
+    $('muteBtn').textContent = muted ? 'Unmute' : 'Mute';
+    $('muteBtn').classList.toggle('primary', muted);
+    if (VoiceOrb.getState() === 'listening') show('listening');
+  });
+  // Phones suspend audio when the screen locks or the app is backgrounded; pick back up on return
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && ctx && ctx.state !== 'running') ctx.resume();
+  });
+  if (!key) $('stateSubtitle').textContent = 'Open the link from the Xyle window: it includes the access key.';
+})();
+</script>
+</body>
+</html>

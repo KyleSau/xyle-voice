@@ -1,0 +1,9 @@
+# Added to the Python environment of xyle-voice-studio (see the README).
+# These are the versions this was built and run with.
+faster-whisper==1.2.1
+silero-vad==6.2.3
+httpx==0.28.1
+fastapi==0.159.1
+uvicorn==0.54.0
+websockets==17.3
+segno==1.6.6

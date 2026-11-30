@@ -1,0 +1,53 @@
+# Xyle settings. Relative paths are relative to this folder.
+
+[voice]
+# The voice studio (https://github.com/KyleSau/xyle-voice-studio), for its speech code (fast.py, player.py,
+# common.py) and its Python environment. The default expects it in a folder next to this one.
+project = "../xyle-voice-studio"
+# A voice folder made by the studio's train.py. Change "myvoice" to the name you gave your voice.
+voice = "../xyle-voice-studio/voices/myvoice"
+temperature = 0.9      # expressiveness: lower is steadier, higher is livelier
+# Output devices by name; empty means the Windows default.
+# Add "CABLE Input (VB-Audio Virtual Cable)" to use Xyle as a mic in Discord or games.
+play_on = []
+
+[llm]
+url = "http://127.0.0.1:11434"
+model = "xyle"         # built from Modelfile: Qwen3.5 4B with the sampling Qwen recommends for chat
+num_ctx = 8192         # keep this the same everywhere: changing it makes Ollama reload the model
+temperature = 0.7
+max_history = 40       # past messages sent with each request; older ones are dropped
+
+[persona]
+prompt = "persona/xyle.md"
+facts = "persona/facts.md"
+audience = "friend"    # "friend": it just talks as you. "guest": it tells people up front it's an AI.
+
+[ears]
+whisper = "models/whisper-large-v3-turbo-ct2"
+mic = ""               # input device by name; empty means the Windows default
+end_silence_ms = 600   # how long you pause before Xyle answers
+min_speech_ms = 250    # shorter sounds (clicks, coughs) are ignored
+# Talk over Xyle to interrupt it. Needs headphones: through speakers it hears itself and stops.
+barge_in = true
+barge_in_ms = 300      # how long you have to talk over it before it stops
+# Sounds much quieter than your own voice (a TV, a game, someone across the room) are ignored: they can't
+# interrupt and aren't transcribed. 0.3 = anything under 30% of your usual loudness, which Xyle learns as you
+# talk. Raise it if background sound still gets through; lower it (or 0 to switch it off) if it misses you
+# when you speak softly.
+quiet_ratio = 0.3
+# Unusual words Whisper should expect, separated by spaces: names, products, jargon. Empty is fine.
+hotwords = ""
+
+[log]
+# Each conversation is written to its own file here, as it happens. Empty turns it off.
+transcripts = "transcripts"
+
+[web]
+# web.py: talk to Xyle from a browser, on this PC or your phone.
+port = 8770
+# true also opens a Cloudflare quick tunnel: a public https link that works on your phone. Anyone who has the
+# link (it includes the key) can talk to your voice, so it is off unless you turn it on.
+tunnel = false
+# The link carries this key, and the page won't talk without it. Empty makes a new random one each run.
+key = ""

@@ -1,0 +1,14 @@
+# Your conversations and downloaded models stay on your PC.
+transcripts/
+models/
+
+# Python
+__pycache__/
+*.pyc
+
+# Audio and model files anywhere else, just in case.
+*.wav
+*.mp3
+*.safetensors
+*.bin
+*.gguf
